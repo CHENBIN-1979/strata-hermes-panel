@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Strata + Hermes 控制面板</title>
+<style>
+:root{
+  --bg:#0d1117; --card:#161b22; --border:#30363d; --text:#e6edf3; --muted:#8b949e;
+  --green:#3fb950; --red:#f85149; --amber:#d29922; --blue:#58a6ff; --gray:#6e7681;
+}
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:var(--bg);color:var(--text);font-family:"PingFang SC","Microsoft YaHei","Noto Sans CJK SC",system-ui,sans-serif;font-size:14px;line-height:1.5}
+header{display:flex;align-items:center;justify-content:space-between;padding:16px 24px;border-bottom:1px solid var(--border);position:sticky;top:0;background:var(--bg);z-index:10}
+header h1{font-size:18px;font-weight:600}
+header .sub{color:var(--muted);font-size:12px;margin-top:2px}
+#conn{font-size:12px;color:var(--muted)}
+#conn .dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--gray);margin-right:6px}
+#conn.ok .dot{background:var(--green)} #conn.err .dot{background:var(--red)}
+main{max-width:1200px;margin:0 auto;padding:20px 24px 60px}
+h2{font-size:15px;margin:22px 0 12px;color:var(--text)}
+h2:first-child{margin-top:4px}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:14px}
+.card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:16px}
+.card .title{font-size:15px;font-weight:600;display:flex;align-items:center;justify-content:space-between;gap:8px}
+.card .desc{color:var(--muted);font-size:12px;margin:4px 0 10px}
+.badge{font-size:12px;padding:2px 10px;border-radius:20px;white-space:nowrap;font-weight:500}
+.badge.running{background:rgba(63,185,80,.15);color:var(--green)}
+.badge.stopped{background:rgba(110,118,129,.2);color:var(--muted)}
+.badge.starting,.badge.working,.badge.stopping{background:rgba(210,153,34,.15);color:var(--amber)}
+.badge.failed{background:rgba(248,81,73,.15);color:var(--red)}
+.badge.notfound,.badge.unknown{background:rgba(110,118,129,.2);color:var(--gray)}
+.badge.pulse{animation:pulse 1.2s ease-in-out infinite}
+@keyframes pulse{50%{opacity:.45}}
+.kv{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;font-size:12.5px;margin:8px 0}
+.kv .k{color:var(--muted)} .kv .v{text-align:right;font-variant-numeric:tabular-nums}
+.btns{display:flex;gap:8px;margin-top:12px}
+button{flex:1;padding:7px 0;border-radius:7px;border:1px solid var(--border);background:#21262d;color:var(--text);font-size:13px;cursor:pointer;transition:background .15s}
+button:hover:not(:disabled){background:#30363d}
+button:disabled{opacity:.35;cursor:not-allowed}
+button.start{border-color:rgba(63,185,80,.5);color:var(--green)}
+button.stop{border-color:rgba(248,81,73,.5);color:var(--red)}
+button.restart{border-color:rgba(210,153,34,.5);color:var(--amber)}
+.job{margin-top:10px;font-size:12px;padding:8px 10px;border-radius:7px}
+.job.running{background:rgba(210,153,34,.1);color:var(--amber)}
+.job.error{background:rgba(248,81,73,.1);color:var(--red);word-break:break-all}
+.job.done{background:rgba(63,185,80,.1);color:var(--green)}
+.bar{height:8px;background:#21262d;border-radius:5px;overflow:hidden;margin:6px 0 2px}
+.bar>i{display:block;height:100%;border-radius:5px;background:var(--blue);transition:width .6s}
+.bar>i.warn{background:var(--amber)} .bar>i.hot{background:var(--red)}
+.big{font-size:26px;font-weight:600;font-variant-numeric:tabular-nums}
+.big small{font-size:13px;color:var(--muted);font-weight:400;margin-left:4px}
+.row{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);margin-top:4px}
+.row b{color:var(--text);font-weight:500;font-variant-numeric:tabular-nums}
+.disk{display:flex;align-items:center;gap:12px;padding:9px 0;border-bottom:1px solid var(--border)}
+.disk:last-child{border-bottom:none}
+.disk .mount{width:110px;font-size:13px;flex-shrink:0;overflow:hidden;text-overflow:ellipsis}
+.disk .bar{flex:1;margin:0}
+.disk .num{width:230px;text-align:right;font-size:12px;color:var(--muted);flex-shrink:0;font-variant-numeric:tabular-nums;white-space:nowrap}
+.gpu-tag{font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:4px;padding:1px 6px;margin-left:8px;font-weight:400}
+.overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;z-index:100}
+.overlay.hidden{display:none}
+.login-box{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:28px;width:min(400px,90vw)}
+.login-box h3{margin-bottom:6px}
+.login-box p{color:var(--muted);font-size:12.5px;margin-bottom:14px}
+.login-box input{width:100%;padding:9px 12px;border-radius:7px;border:1px solid var(--border);background:#0d1117;color:var(--text);font-size:14px;margin-bottom:12px}
+.login-box button{width:100%;padding:9px}
+.login-box .err{color:var(--red);font-size:12.5px;margin-bottom:10px;min-height:16px}
+footer{position:fixed;bottom:0;left:0;right:0;background:var(--bg);border-top:1px solid var(--border);padding:6px 24px;font-size:11.5px;color:var(--muted);display:flex;justify-content:space-between}
+#banner{display:none;background:rgba(248,81,73,.12);border:1px solid rgba(248,81,73,.4);color:var(--red);padding:8px 14px;border-radius:8px;margin-bottom:14px;font-size:13px}
+@media(max-width:700px){.disk .num{width:150px;white-space:normal}.disk .mount{width:70px}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Strata + Hermes 控制面板</h1>
+    <div class="sub">服务控制 · 系统监控</div>
+  </div>
+  <div id="conn"><span class="dot"></span><span id="conn-text">连接中…</span></div>
+</header>
+
+<div id="login" class="overlay hidden">
+  <div class="login-box">
+    <h3>输入访问令牌</h3>
+    <p>令牌保存在服务器 ~/.hermes-panel/.env 的 PANEL_TOKEN 字段（install.sh 安装时生成）。</p>
+    <div class="err" id="login-err"></div>
+    <input type="password" id="token-input" placeholder="PANEL_TOKEN" autocomplete="off">
+    <button onclick="doLogin()">进入面板</button>
+  </div>
+</div>
+
+<main>
+  <div id="banner"></div>
+  <h2>服务控制</h2>
+  <div class="cards" id="svc-cards"></div>
+
+  <h2>系统监控</h2>
+  <div class="cards">
+    <div class="card" id="cpu-card"><div class="title">CPU</div><div class="desc" id="cpu-model">加载中…</div></div>
+    <div class="card" id="mem-card"><div class="title">内存</div><div class="desc" id="mem-desc">加载中…</div></div>
+    <div class="card" id="sys-card"><div class="title">系统</div><div class="kv" id="sys-kv"></div></div>
+  </div>
+
+  <h2>显卡</h2>
+  <div class="cards" id="gpu-cards"></div>
+
+  <h2>硬盘</h2>
+  <div class="card" id="disk-list"></div>
+</main>
+
+<footer>
+  <span id="ver">Strata + Hermes Panel</span>
+  <span id="refresh-info">每 3 秒自动刷新</span>
+</footer>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+let TOKEN = localStorage.getItem("panel_token") || "";
+let busy = false, timer = null, lastOk = 0;
+
+const STATE_TEXT = {running:"运行中",stopped:"已停止",starting:"启动中",stopping:"停止中",
+  working:"执行中",failed:"失败",notfound:"未安装",unknown:"未知"};
+const ACT_TEXT = {start:"启动",stop:"停止",restart:"重启"};
+
+function fmtBytes(n){
+  if(n==null) return "—";
+  const u=["B","KiB","MiB","GiB","TiB"]; let i=0;
+  while(n>=1024 && i<u.length-1){n/=1024;i++;}
+  return n.toFixed(n>=100||i===0?0:1)+" "+u[i];
+}
+function fmtUptime(s){
+  if(s==null) return "—";
+  s=Math.floor(s);
+  const d=Math.floor(s/86400),h=Math.floor(s%86400/3600),m=Math.floor(s%3600/60),sec=s%60;
+  if(d>0) return `${d} 天 ${h} 小时 ${m} 分`;
+  if(h>0) return `${h} 小时 ${m} 分 ${sec} 秒`;
+  return `${m} 分 ${sec} 秒`;
+}
+function esc(s){return String(s??"").replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));}
+function barClass(p){return p>=90?"hot":p>=75?"warn":"";}
+
+async function api(path, opts={}){
+  const r = await fetch(path, {...opts, headers:{...(opts.headers||{}),
+    "Authorization":"Bearer "+TOKEN, "Content-Type":"application/json"}});
+  if(r.status===401){ showLogin("令牌无效，请重新输入"); throw new Error("unauthorized"); }
+  if(!r.ok){
+    let msg="HTTP "+r.status;
+    try{const j=await r.json(); msg=j.detail||j.error||msg;}catch(e){}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+function showLogin(msg){
+  $("login").classList.remove("hidden");
+  $("login-err").textContent = msg||"";
+  stopTimer();
+}
+function doLogin(){
+  const t=$("token-input").value.trim();
+  if(!t){$("login-err").textContent="请输入令牌";return;}
+  TOKEN=t; localStorage.setItem("panel_token",t);
+  $("login").classList.add("hidden");
+  tick(); startTimer();
+}
+$("token-input").addEventListener("keydown",e=>{if(e.key==="Enter")doLogin();});
+
+function setConn(ok,text){
+  const c=$("conn"); c.className=ok?"ok":"err"; $("conn-text").textContent=text;
+}
+function banner(msg){
+  const b=$("banner");
+  if(msg){b.textContent=msg;b.style.display="block";}else{b.style.display="none";}
+}
+
+function jobHtml(s){
+  const j=s.job; if(!j) return "";
+  const elapsed = j.finished_at ? (j.finished_at-j.started_at) : (Date.now()/1000-j.started_at);
+  if(j.state==="running")
+    return `<div class="job running">⏳ 正在${ACT_TEXT[j.action]||j.action}… 已用 ${Math.floor(elapsed)} 秒（Strata 冷启动约需 90 秒，请耐心等待）</div>`;
+  if(j.state==="error")
+    return `<div class="job error">✗ ${ACT_TEXT[j.action]||j.action}失败：${esc(j.error)}</div>`;
+  return `<div class="job done">✓ ${ACT_TEXT[j.action]||j.action}完成（用时 ${elapsed.toFixed(1)} 秒）</div>`;
+}
+
+function renderServices(list){
+  $("svc-cards").innerHTML = list.map(s=>{
+    const st=s.display_state, working=s.job&&s.job.state==="running";
+    const canStart=!working&&(st==="stopped"||st==="failed");
+    const canStop=!working&&(st==="running"||st==="starting");
+    const canRestart=!working&&(st==="running"||st==="starting");
+    const health = s.health && s.health.checked
+      ? (s.health.ok?`正常 (HTTP ${s.health.status})`:"未就绪")
+      : "—";
+    const pulse=(st==="starting"||st==="working"||st==="stopping")?" pulse":"";
+    return `<div class="card">
+      <div class="title"><span>${esc(s.name)}</span>
+        <span class="badge ${st}${pulse}">${STATE_TEXT[st]||st}</span></div>
+      <div class="desc">${esc(s.description)}</div>
+      <div class="kv">
+        <span class="k">服务单元</span><span class="v">${esc(s.unit)}（${s.scope==="user"?"用户级":"系统级"}）</span>
+        <span class="k">PID</span><span class="v">${s.pid??"—"}</span>
+        <span class="k">运行时长</span><span class="v">${fmtUptime(s.uptime_s)}</span>
+        <span class="k">内存占用</span><span class="v">${fmtBytes(s.memory_bytes)}</span>
+        <span class="k">端口探测</span><span class="v">${health}</span>
+        <span class="k">累计重启</span><span class="v">${s.n_restarts??"—"}</span>
+      </div>
+      <div class="btns">
+        <button class="start" ${canStart?"":"disabled"} onclick="act('${s.id}','start')">启动</button>
+        <button class="stop" ${canStop?"":"disabled"} onclick="act('${s.id}','stop')">停止</button>
+        <button class="restart" ${canRestart?"":"disabled"} onclick="act('${s.id}','restart')">重启</button>
+      </div>
+      ${jobHtml(s)}
+      ${s.show_error?`<div class="job error">${esc(s.show_error)}</div>`:""}
+    </div>`;
+  }).join("");
+}
+
+async function act(sid, action){
+  let msg=`确定要${ACT_TEXT[action]}该服务吗？`;
+  if(sid==="hermes-dashboard")
+    msg+="\n\n注意：重启/停止 Hermes Studio 会断开当前聊天页面（历史记录不会丢失）。";
+  if(sid==="strata"&&action!=="start")
+    msg+="\n\n注意：Strata 停止最长需要 120 秒优雅退出；再次启动约需 90 秒。";
+  if(!confirm(msg)) return;
+  try{
+    await api(`/api/services/${sid}/${action}`,{method:"POST"});
+    banner(""); tick();
+  }catch(e){ if(e.message!=="unauthorized") banner("操作失败："+e.message); }
+}
+
+function renderSystem(d){
+  const c=d.cpu;
+  $("cpu-model").textContent=`${c.model} · ${c.cores} 线程`;
+  $("cpu-card").innerHTML=`<div class="title">CPU</div>
+    <div class="desc">${esc(c.model)} · ${c.cores} 线程</div>
+    <div class="big">${c.percent.toFixed(1)}<small>% 使用率</small></div>
+    <div class="bar"><i class="${barClass(c.percent)}" style="width:${Math.min(100,c.percent)}%"></i></div>
+    <div class="row"><span>负载 1 / 5 / 15 分钟</span><b>${c.load.map(x=>x.toFixed(2)).join(" / ")}</b></div>`;
+
+  const m=d.memory;
+  $("mem-card").innerHTML=`<div class="title">内存</div>
+    <div class="desc">总量 ${fmtBytes(m.total)}</div>
+    <div class="big">${m.percent.toFixed(1)}<small>% 已用</small></div>
+    <div class="bar"><i class="${barClass(m.percent)}" style="width:${m.percent}%"></i></div>
+    <div class="row"><span>已用 / 可用</span><b>${fmtBytes(m.used)} / ${fmtBytes(m.available)}</b></div>
+    <div class="row"><span>Swap</span><b>${fmtBytes(m.swap_used)} / ${fmtBytes(m.swap_total)}（${m.swap_percent.toFixed(0)}%）</b></div>`;
+
+  const sy=d.system;
+  $("sys-card").innerHTML=`<div class="title">系统</div><div class="kv">
+    <span class="k">操作系统</span><span class="v">${esc(sy.os)}</span>
+    <span class="k">内核</span><span class="v">${esc(sy.kernel)}</span>
+    <span class="k">主机名</span><span class="v">${esc(sy.hostname)}</span>
+    <span class="k">架构</span><span class="v">${esc(sy.arch)}</span>
+    <span class="k">已运行</span><span class="v">${fmtUptime(sy.uptime_s)}</span></div>`;
+
+  $("gpu-cards").innerHTML = d.gpus.length ? d.gpus.map(g=>{
+    const vp = (g.vram_used_mb!=null&&g.vram_total_mb)?g.vram_used_mb/g.vram_total_mb*100:null;
+    const up = g.util_pct;
+    return `<div class="card">
+      <div class="title"><span>${esc(g.name)}<span class="gpu-tag">${g.vendor}</span></span></div>
+      <div class="desc">GPU 使用率 / 显存 / 温度 / 功耗</div>
+      <div class="big">${up!=null?up.toFixed(0):"—"}<small>% GPU</small></div>
+      <div class="bar"><i class="${barClass(up||0)}" style="width:${Math.min(100,up||0)}%"></i></div>
+      <div class="row"><span>显存</span><b>${g.vram_used_mb!=null?fmtBytes(g.vram_used_mb*1048576):"—"} / ${g.vram_total_mb!=null?fmtBytes(g.vram_total_mb*1048576):"—"}${vp!=null?`（${vp.toFixed(0)}%）`:""}</b></div>
+      <div class="bar"><i class="${barClass(vp||0)}" style="width:${Math.min(100,vp||0)}%"></i></div>
+      <div class="row"><span>温度</span><b>${g.temp_c!=null?g.temp_c.toFixed(0)+" °C":"—"}${g.temp_junction_c!=null?`（结温 ${g.temp_junction_c.toFixed(0)} °C）`:""}</b></div>
+      <div class="row"><span>功耗</span><b>${g.power_w!=null?g.power_w.toFixed(1)+" W":"—"}</b></div>
+    </div>`;
+  }).join("") : `<div class="card"><div class="desc">未检测到 GPU 工具（nvidia-smi / rocm-smi）</div></div>`;
+
+  $("disk-list").innerHTML = d.disks.map(x=>`<div class="disk">
+    <span class="mount" title="${esc(x.device)} (${esc(x.fstype)})">${esc(x.mount)}</span>
+    <div class="bar"><i class="${barClass(x.percent)}" style="width:${x.percent}%"></i></div>
+    <span class="num">${fmtBytes(x.used)} / ${fmtBytes(x.total)} · 剩 ${fmtBytes(x.free)} · ${x.percent.toFixed(0)}%</span>
+  </div>`).join("");
+}
+
+async function tick(){
+  if(busy) return; busy=true;
+  try{
+    const [sv, sy] = await Promise.all([api("/api/services"), api("/api/system")]);
+    renderServices(sv.services); renderSystem(sy);
+    lastOk=Date.now(); setConn(true,"已连接 · "+new Date().toLocaleTimeString("zh-CN"));
+    banner("");
+  }catch(e){
+    if(e.message!=="unauthorized"){
+      setConn(false,"连接失败");
+      banner("无法获取数据："+e.message+"（面板服务可能未运行）");
+    }
+  }finally{ busy=false; }
+}
+function startTimer(){ stopTimer(); timer=setInterval(()=>{if(!document.hidden)tick();},3000); }
+function stopTimer(){ if(timer){clearInterval(timer);timer=null;} }
+document.addEventListener("visibilitychange",()=>{if(!document.hidden&&TOKEN)tick();});
+
+(async()=>{
+  try{
+    const h=await fetch("/api/health").then(r=>r.json());
+    $("ver").textContent=`Strata + Hermes Panel v${h.version}`;
+  }catch(e){}
+  if(!TOKEN){ showLogin(""); return; }
+  tick(); startTimer();
+})();
+</script>
+</body>
+</html>
