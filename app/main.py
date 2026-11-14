@@ -20,7 +20,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import monitor
 import services
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 TOKEN = os.environ.get("PANEL_TOKEN", "")
