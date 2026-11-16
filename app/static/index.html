@@ -274,7 +274,7 @@ function renderSystem(d){
   }).join("") : `<div class="card"><div class="desc">未检测到 GPU 工具（nvidia-smi / rocm-smi）</div></div>`;
 
   $("disk-cards").innerHTML = d.disks.map(x=>`<div class="card">
-      <div class="title"><span>${esc(x.mount)}<span class="gpu-tag">${esc(x.fstype)}</span></span></div>
+      <div class="title"><span>${esc(x.mount==="/"?"/（根目录）":x.mount)}<span class="gpu-tag">${esc(x.fstype)}</span></span></div>
       <div class="desc">${esc(x.device)}</div>
       <div class="big">${x.percent.toFixed(0)}<small>% 使用率</small></div>
       <div class="bar"><i class="${barClass(x.percent)}" style="width:${Math.min(100,x.percent)}%"></i></div>
