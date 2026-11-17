@@ -123,6 +123,60 @@ def _amd() -> list[dict]:
     return cards
 
 
+def _block_model(disk: str) -> str | None:
+    """读物理盘型号：/sys/block/<disk>/device/model（NVMe 同路径）。"""
+    try:
+        m = Path(f"/sys/block/{disk}/device/model").read_text().strip()
+        if m:
+            return m
+    except OSError:
+        pass
+    return None
+
+
+def _resolve_whole(name: str) -> str | None:
+    """把分区/LVM/loop 名解析到 /sys/block 下的整盘名。"""
+    if Path(f"/sys/block/{name}").is_dir():
+        return name
+    cands: list[str] = []
+    if "p" in name:                       # nvme0n1p3 / mmcblk0p1 -> 去掉最后一段
+        cands.append(name.rsplit("p", 1)[0])
+    i = len(name)                          # sda3 / vda1 -> 去掉尾部数字
+    while i > 0 and name[i - 1].isdigit():
+        i -= 1
+    cands.append(name[:i])
+    for c in cands:
+        if c and Path(f"/sys/block/{c}").is_dir():
+            return c
+    return None
+
+
+def _disk_models(device: str) -> list[str]:
+    """挂载点设备 -> 底层物理盘型号列表（穿透 LVM/分区/加密层）。"""
+    start = os.path.basename(os.path.realpath(device))
+    models: list[str] = []
+    seen: set[str] = set()
+    stack = [start]
+    while stack:
+        name = stack.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        slaves = f"/sys/block/{name}/slaves"   # LVM/dm/raid 的从属盘
+        if Path(slaves).is_dir():
+            try:
+                stack.extend(p.name for p in Path(slaves).iterdir())
+            except OSError:
+                pass
+            continue
+        whole = _resolve_whole(name)
+        if whole:
+            m = _block_model(whole)
+            if m and m not in models:
+                models.append(m)
+    return models
+
+
 def _disks() -> list[dict]:
     seen: set[str] = set()
     out = []
@@ -138,6 +192,7 @@ def _disks() -> list[dict]:
             continue
         out.append({
             "mount": p.mountpoint, "device": p.device, "fstype": p.fstype,
+            "models": _disk_models(p.device),
             "total": u.total, "used": u.used, "free": u.free, "percent": u.percent,
         })
     return out
