@@ -95,6 +95,7 @@ footer{position:fixed;bottom:0;left:0;right:0;background:var(--bg);border-top:1p
     <div class="card" id="cpu-card"><div class="title">CPU</div><div class="desc" id="cpu-model">加载中…</div></div>
     <div class="card" id="mem-card"><div class="title">内存</div><div class="desc" id="mem-desc">加载中…</div></div>
     <div class="card" id="sys-card"><div class="title">系统</div><div class="kv" id="sys-kv"></div></div>
+    <div class="card" id="ups-card"><div class="title">UPS</div><div class="desc">加载中…</div></div>
   </div>
 
   <h2>显卡</h2>
@@ -257,6 +258,33 @@ function renderSystem(d){
     <span class="k">主机名</span><span class="v">${esc(sy.hostname)}</span>
     <span class="k">架构</span><span class="v">${esc(sy.arch)}</span>
     <span class="k">已运行</span><span class="v">${fmtUptime(sy.uptime_s)}</span></div>`;
+
+  const u=d.ups;
+  if(!u){
+    $("ups-card").innerHTML=`<div class="title"><span>UPS</span><span class="badge unknown">不可用</span></div>
+      <div class="desc">无法读取 NUT（upsd 未运行或未配置 UPS）</div>`;
+  }else{
+    const f=u.status.split(/\s+/);
+    let badge;
+    if(f.includes("OFF")) badge=`<span class="badge failed">输出关闭</span>`;
+    else if(f.includes("OB")&&f.includes("LB")) badge=`<span class="badge failed pulse">电池供电 · 电量低</span>`;
+    else if(f.includes("OB")) badge=`<span class="badge starting pulse">电池供电</span>`;
+    else if(f.includes("BYPASS")||f.includes("BYP")) badge=`<span class="badge starting">旁路</span>`;
+    else if(f.includes("OL")) badge=`<span class="badge running">市电正常</span>`;
+    else badge=`<span class="badge unknown">${esc(u.status)}</span>`;
+    const typeText={online:"在线式","line-interactive":"在线互动式"}[u.type]||u.type||"";
+    const chg=u.charge_pct;
+    const chgCls=chg==null?"":chg<=20?"hot":chg<=50?"warn":"";
+    $("ups-card").innerHTML=`<div class="title"><span>UPS<span class="gpu-tag">${esc([u.model,typeText].filter(Boolean).join(" · "))}</span></span>${badge}</div>
+      <div class="desc">电池电量 / 输入输出电压 / 负载 / 后备时间</div>
+      <div class="big">${chg!=null?chg.toFixed(0):"—"}<small>% 电量</small></div>
+      <div class="bar"><i class="${chgCls}" style="width:${Math.min(100,chg||0)}%"></i></div>
+      <div class="row"><span>输入电压</span><b>${u.input_v!=null?u.input_v.toFixed(1)+" V":"—"}</b></div>
+      <div class="row"><span>输出电压</span><b>${u.output_v!=null?u.output_v.toFixed(1)+" V":"—"}</b></div>
+      <div class="row"><span>负载</span><b>${u.load_pct!=null?u.load_pct.toFixed(0)+" %":"—"}</b></div>
+      <div class="row"><span>预计后备时间</span><b>${u.runtime_s!=null?Math.round(u.runtime_s/60)+" 分钟":"—"}</b></div>
+      <div class="row"><span>UPS 温度</span><b>${u.temp_c!=null?u.temp_c.toFixed(1)+" °C":"—"}</b></div>`;
+  }
 
   $("gpu-cards").innerHTML = d.gpus.length ? d.gpus.map(g=>{
     const vp = (g.vram_used_mb!=null&&g.vram_total_mb)?g.vram_used_mb/g.vram_total_mb*100:null;

@@ -177,6 +177,37 @@ def _disk_models(device: str) -> list[str]:
     return models
 
 
+UPS_NAME = os.environ.get("PANEL_UPS", "ftups@localhost")
+
+
+def _ups() -> dict | None:
+    """经 NUT 的 upsc 读取 UPS 状态；upsd 不可达时返回 None（面板显示不可用）。"""
+    if not shutil.which("upsc"):
+        return None
+    out = _run(["upsc", UPS_NAME], timeout=3.0)
+    if not out:
+        return None
+    kv: dict[str, str] = {}
+    for line in out.splitlines():
+        if ":" in line:
+            k, v = line.split(":", 1)
+            kv[k.strip()] = v.strip()
+    status = kv.get("ups.status")
+    if not status:
+        return None
+    return {
+        "status": status,
+        "model": kv.get("device.model"),
+        "type": kv.get("ups.type"),
+        "charge_pct": _num(kv.get("battery.charge")),
+        "runtime_s": _num(kv.get("battery.runtime")),
+        "input_v": _num(kv.get("input.voltage")),
+        "output_v": _num(kv.get("output.voltage")),
+        "load_pct": _num(kv.get("ups.load")),
+        "temp_c": _num(kv.get("ups.temperature")),
+    }
+
+
 def _disks() -> list[dict]:
     seen: set[str] = set()
     out = []
@@ -218,6 +249,7 @@ def _collect_sync() -> dict:
         },
         "disks": _disks(),
         "gpus": gpus,
+        "ups": _ups(),
         "system": {
             "os": OS_NAME,
             "kernel": platform.release(),
