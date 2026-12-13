@@ -8,8 +8,10 @@
 """
 from __future__ import annotations
 
+import asyncio
 import hmac
 import os
+import subprocess
 import time
 from pathlib import Path
 
@@ -17,10 +19,11 @@ import uvicorn
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 
+import lact_curve
 import monitor
 import services
 
-VERSION = "1.0.5"
+VERSION = "1.0.7"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 TOKEN = os.environ.get("PANEL_TOKEN", "")
@@ -73,6 +76,32 @@ async def control(sid: str, action: str):
 @app.get("/api/system")
 async def system():
     return await monitor.collect()
+
+
+@app.get("/api/lact/curve")
+async def lact_curve_get():
+    try:
+        return lact_curve.get_curve()
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="未找到 LACT 配置（/etc/lact/config.yaml）")
+    except ValueError as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.post("/api/lact/curve")
+async def lact_curve_set(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        raise HTTPException(status_code=400, detail="请求体必须是 JSON")
+    try:
+        result = await asyncio.to_thread(lact_curve.save_curve, body.get("curve"))
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    except subprocess.CalledProcessError as e:
+        stderr = (e.stderr or "").strip() if isinstance(e.stderr, str) else ""
+        raise HTTPException(status_code=500, detail=f"写入失败：{stderr or e}")
+    return {"ok": True, **result, "note": "lactd 将在数秒内自动应用"}
 
 
 def main():

@@ -53,6 +53,9 @@ button.restart{border-color:rgba(210,153,34,.5);color:var(--amber)}
 .row{display:flex;justify-content:space-between;font-size:12.5px;color:var(--muted);margin-top:4px}
 .row b{color:var(--text);font-weight:500;font-variant-numeric:tabular-nums}
 .gpu-tag{font-size:11px;color:var(--muted);border:1px solid var(--border);border-radius:4px;padding:1px 6px;margin-left:8px;font-weight:400}
+.lrow{display:flex;align-items:center;gap:10px;font-size:13px;margin:7px 0;color:var(--muted)}
+.lrow input{width:72px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:#0d1117;color:var(--text);font-size:13.5px;text-align:right;font-variant-numeric:tabular-nums}
+.lrow .pt{width:34px;flex:none}
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;z-index:100}
 .overlay.hidden{display:none}
 .login-box{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:28px;width:min(400px,90vw)}
@@ -82,6 +85,19 @@ footer{position:fixed;bottom:0;left:0;right:0;background:var(--bg);border-top:1p
     <div class="err" id="login-err"></div>
     <input type="password" id="token-input" placeholder="PANEL_TOKEN" autocomplete="off">
     <button onclick="doLogin()">进入面板</button>
+  </div>
+</div>
+
+<div id="lact-edit" class="overlay hidden">
+  <div class="login-box" style="width:min(430px,90vw)">
+    <h3>LACT 风扇曲线设定</h3>
+    <p>曲线按<b>结温（junction）</b>评估，非壳温。恰好 5 个点：温度 25~100°C 严格递增，转速 15~100% 不得递减（LACT 硬性限制）。保存后 lactd 约 5 秒内自动应用，无需重启。</p>
+    <div id="lact-rows"></div>
+    <div class="err" id="lact-msg"></div>
+    <div style="display:flex;gap:8px">
+      <button onclick="lactSave()" id="lact-save-btn" style="flex:1">保存并应用</button>
+      <button onclick="lactCloseEditor()" style="flex:1">取消</button>
+    </div>
   </div>
 </div>
 
@@ -286,7 +302,34 @@ function renderSystem(d){
       <div class="row"><span>UPS 温度</span><b>${u.temp_c!=null?u.temp_c.toFixed(1)+" °C":"—"}</b></div>`;
   }
 
-  $("gpu-cards").innerHTML = d.gpus.length ? d.gpus.map(g=>{
+  const lactHtml = (l)=>{
+    if(!l) return `<div class="card"><div class="title"><span>LACT<span class="gpu-tag">AMD 调校</span></span><span class="badge unknown">不可用</span></div>
+      <div class="desc">未检测到 LACT（lact 未安装）</div></div>`;
+    const on = l.daemon==="active";
+    const badge = on ? `<span class="badge running">守护进程运行中</span>`
+                     : `<span class="badge failed">lactd ${esc(l.daemon)}</span>`;
+    const fp = l.fan_pct;
+    const fpCls = fp==null?"":fp<=20?"hot":fp<=50?"warn":"";
+    const modeMap = {Curve:"自定义曲线", Auto:"固件自动", Manual:"手动"};
+    const thr = l.throttling;
+    const thrMap = {No:"未降频", Power:"功率限制（按设计）"};
+    const thrColor = thr==null ? "" : thr==="No" ? "var(--green)" : thr==="Power" ? "var(--amber)" : "var(--red)";
+    const thrHtml = thr==null ? "—" : `<b style="color:${thrColor}">${esc(thrMap[thr]||thr)}</b>`;
+    return `<div class="card">
+      <div class="title"><span>LACT<span class="gpu-tag">AMD 调校</span></span>${badge}</div>
+      <div class="desc">风扇转速 / 控制模式 / 核心频率</div>
+      <div class="big">${fp!=null?fp.toFixed(0):"—"}<small>% 风扇</small></div>
+      <div class="bar"><i class="${fpCls}" style="width:${Math.min(100,fp||0)}%"></i></div>
+      <div class="row"><span>风扇转速</span><b>${l.fan_rpm!=null?l.fan_rpm.toFixed(0)+" RPM":"—"}</b></div>
+      <div class="row"><span>控制模式</span><b>${l.fan_mode?esc(modeMap[l.fan_mode]||l.fan_mode):"—"}</b></div>
+      <div class="row"><span>GPU 核心频率</span><b>${l.gpu_clock_mhz!=null?l.gpu_clock_mhz.toFixed(0)+" MHz":"—"}</b></div>
+      <div class="row"><span>VRAM 频率</span><b>${l.vram_clock_mhz!=null?l.vram_clock_mhz.toFixed(0)+" MHz":"—"}</b></div>
+      <div class="row"><span>降频状态</span>${thrHtml}</div>
+      ${on?`<div class="btns"><button onclick="lactOpenEditor()">编辑曲线</button></div>`:""}
+    </div>`;
+  };
+
+  $("gpu-cards").innerHTML = (d.gpus.length ? d.gpus.map(g=>{
     const vp = (g.vram_used_mb!=null&&g.vram_total_mb)?g.vram_used_mb/g.vram_total_mb*100:null;
     const up = g.util_pct;
     return `<div class="card">
@@ -299,7 +342,7 @@ function renderSystem(d){
       <div class="row"><span>温度</span><b>${g.temp_c!=null?g.temp_c.toFixed(0)+" °C":"—"}${g.temp_junction_c!=null?`（结温 ${g.temp_junction_c.toFixed(0)} °C）`:""}</b></div>
       <div class="row"><span>功耗</span><b>${g.power_w!=null?g.power_w.toFixed(1)+" W":"—"}</b></div>
     </div>`;
-  }).join("") : `<div class="card"><div class="desc">未检测到 GPU 工具（nvidia-smi / rocm-smi）</div></div>`;
+  }).join("") : `<div class="card"><div class="desc">未检测到 GPU 工具（nvidia-smi / rocm-smi）</div></div>`) + lactHtml(d.lact);
 
   $("disk-cards").innerHTML = d.disks.map(x=>`<div class="card">
       <div class="title"><span>${esc(x.mount==="/"?"/（根目录）":x.mount)}<span class="gpu-tag">${esc(x.fstype)}</span></span></div>
@@ -309,6 +352,41 @@ function renderSystem(d){
       <div class="row"><span>已用</span><b>${fmtBytes(x.used)} / ${fmtBytes(x.total)}</b></div>
       <div class="row"><span>剩余</span><b>${fmtBytes(x.free)}</b></div>
     </div>`).join("");
+}
+
+let lactPoints = null;
+function lactOpenEditor(){
+  $("lact-edit").classList.remove("hidden");
+  $("lact-msg").style.color=""; $("lact-msg").textContent="读取当前曲线…";
+  $("lact-save-btn").disabled = true;
+  lactPoints = null; lactRenderRows();
+  api("/api/lact/curve").then(j=>{
+    lactPoints = j.curve.map(p=>[p[0],p[1]]);
+    $("lact-msg").textContent=""; $("lact-save-btn").disabled=false; lactRenderRows();
+  }).catch(e=>{ $("lact-msg").textContent="读取失败："+e.message; });
+}
+function lactRenderRows(){
+  const rows=[];
+  for(let i=0;i<5;i++){
+    const p = lactPoints ? lactPoints[i] : [30+10*i, i>=2?100:20];
+    const dis = lactPoints?"":"disabled";
+    rows.push(`<div class="lrow"><span class="pt">点${i+1}</span><input type="number" min="25" max="100" step="1" value="${p[0]}" ${dis} onchange="lactPoints[${i}][0]=+this.value"><span>°C 结温 →</span><input type="number" min="15" max="100" step="1" value="${p[1]}" ${dis} onchange="lactPoints[${i}][1]=+this.value"><span>% 风扇</span></div>`);
+  }
+  $("lact-rows").innerHTML = rows.join("");
+}
+function lactCloseEditor(){ $("lact-edit").classList.add("hidden"); }
+async function lactSave(){
+  if(!lactPoints) return;
+  $("lact-save-btn").disabled=true; $("lact-msg").style.color=""; $("lact-msg").textContent="";
+  try{
+    await api("/api/lact/curve",{method:"POST",body:JSON.stringify({curve:lactPoints})});
+    $("lact-msg").style.color="var(--green)";
+    $("lact-msg").textContent="✓ 已保存，lactd 将在约 5 秒内自动应用";
+    setTimeout(()=>{ lactCloseEditor(); $("lact-msg").style.color=""; }, 1500);
+  }catch(e){
+    $("lact-msg").textContent="保存失败："+e.message;
+    $("lact-save-btn").disabled=false;
+  }
 }
 
 async function tick(){

@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import platform
 import shutil
 import socket
@@ -121,6 +122,32 @@ def _amd() -> list[dict]:
             "power_w": g("Average Graphics Package Power (W)"),
         })
     return cards
+
+
+def _lact() -> dict | None:
+    """经 LACT 守护进程读取 AMD GPU 调校状态；lact 未安装时返回 None。
+
+    lactd 未运行时仍返回 dict（daemon 字段非 active，其余为 None），前端据此降级显示。
+    """
+    if not shutil.which("lact"):
+        return None
+    daemon = (_run(["systemctl", "is-active", "lactd"], timeout=3.0) or "").strip() or "unknown"
+    out = _run(["lact", "cli", "-g", "0", "stats"], timeout=5.0) or ""
+
+    def rx(pattern: str) -> str | None:
+        m = re.search(pattern, out)
+        return m.group(1).strip() if m else None
+
+    fan = re.search(r"Fan Speed:\s*(\d+(?:\.\d+)?)\s*%\s*\((\d+)\s*RPM\)", out)
+    return {
+        "daemon": daemon,
+        "fan_pct": _num(fan.group(1)) if fan else None,
+        "fan_rpm": _num(fan.group(2)) if fan else None,
+        "fan_mode": rx(r"Fan Control Mode:\s*(.+)"),
+        "gpu_clock_mhz": _num(rx(r"GPU Clockspeed:\s*(\d+)")),
+        "vram_clock_mhz": _num(rx(r"VRAM Clockspeed:\s*(\d+)")),
+        "throttling": rx(r"Throttling:\s*(\w+)"),
+    }
 
 
 def _block_model(disk: str) -> str | None:
@@ -249,6 +276,7 @@ def _collect_sync() -> dict:
         },
         "disks": _disks(),
         "gpus": gpus,
+        "lact": _lact(),
         "ups": _ups(),
         "system": {
             "os": OS_NAME,
