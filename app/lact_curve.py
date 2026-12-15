@@ -34,6 +34,7 @@ def get_curve() -> dict:
     key, entry = _gpu_entry(cfg)
     fcs = entry.get("fan_control_settings") or {}
     curve = fcs.get("curve") or {}
+    pmfw = entry.get("pmfw_options") or {}
     return {
         "gpu": key,
         "enabled": bool(entry.get("fan_control_enabled")),
@@ -41,6 +42,9 @@ def get_curve() -> dict:
         "power_cap": entry.get("power_cap"),
         "apply_timer_s": cfg.get("apply_settings_timer"),
         "curve": [[int(t), round(float(s) * 100)] for t, s in sorted(curve.items())],
+        # 零转速停转：PMFW 固件功能。开启时低于阈值直接停转，风扇曲线不参与。
+        "zero_rpm": bool(pmfw.get("zero_rpm", True)),
+        "zero_rpm_threshold": int(pmfw.get("zero_rpm_threshold", 50)),
     }
 
 
@@ -81,7 +85,20 @@ def _backup() -> None:
                    check=True, capture_output=True)
 
 
-def save_curve(curve) -> dict:
+def validate_zero_rpm(zero_rpm, threshold) -> str | None:
+    """零转速停转参数校验。返回 None 表示合法。"""
+    if not isinstance(zero_rpm, bool):
+        return "零转速停转必须是布尔值"
+    try:
+        t = int(threshold)
+    except (TypeError, ValueError):
+        return "零转速阈值必须是整数"
+    if not 25 <= t <= 100:
+        return f"零转速阈值须在 25~100°C 之间（当前 {t}）"
+    return None
+
+
+def save_curve(curve, zero_rpm=None, zero_rpm_threshold=None) -> dict:
     err = validate(curve)
     if err:
         raise ValueError(err)
@@ -90,6 +107,17 @@ def save_curve(curve) -> dict:
     fcs = entry.setdefault("fan_control_settings", {})
     fcs["mode"] = "curve"
     fcs["curve"] = {int(t): round(v / 100, 2) for t, v in curve}
+    pmfw = entry.setdefault("pmfw_options", {})
+    if zero_rpm is not None or zero_rpm_threshold is not None:
+        cur_enabled = bool(pmfw.get("zero_rpm", True))
+        cur_threshold = int(pmfw.get("zero_rpm_threshold", 50))
+        new_enabled = cur_enabled if zero_rpm is None else bool(zero_rpm)
+        new_threshold = cur_threshold if zero_rpm_threshold is None else int(zero_rpm_threshold)
+        zerr = validate_zero_rpm(new_enabled, new_threshold)
+        if zerr:
+            raise ValueError(zerr)
+        pmfw["zero_rpm"] = new_enabled
+        pmfw["zero_rpm_threshold"] = new_threshold
     text = yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False)
     _backup()
     subprocess.run(["sudo", "-n", "tee", CONFIG_PATH],
@@ -97,4 +125,6 @@ def save_curve(curve) -> dict:
     return {
         "gpu": key,
         "curve": [[t, round(v * 100)] for t, v in sorted(fcs["curve"].items())],
+        "zero_rpm": bool(pmfw.get("zero_rpm", True)),
+        "zero_rpm_threshold": int(pmfw.get("zero_rpm_threshold", 50)),
     }

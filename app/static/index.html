@@ -56,6 +56,7 @@ button.restart{border-color:rgba(210,153,34,.5);color:var(--amber)}
 .lrow{display:flex;align-items:center;gap:10px;font-size:13px;margin:7px 0;color:var(--muted)}
 .lrow input{width:72px;padding:5px 8px;border-radius:6px;border:1px solid var(--border);background:#0d1117;color:var(--text);font-size:13.5px;text-align:right;font-variant-numeric:tabular-nums}
 .lrow .pt{width:34px;flex:none}
+.lrow .nowrap{white-space:nowrap;flex:none}
 .overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);display:flex;align-items:center;justify-content:center;z-index:100}
 .overlay.hidden{display:none}
 .login-box{background:var(--card);border:1px solid var(--border);border-radius:12px;padding:28px;width:min(400px,90vw)}
@@ -89,10 +90,19 @@ footer{position:fixed;bottom:0;left:0;right:0;background:var(--bg);border-top:1p
 </div>
 
 <div id="lact-edit" class="overlay hidden">
-  <div class="login-box" style="width:min(430px,90vw)">
+  <div class="login-box" style="width:min(520px,94vw)">
     <h3>LACT 风扇曲线设定</h3>
     <p>曲线按<b>结温（junction）</b>评估，非壳温。恰好 5 个点：温度 25~100°C 严格递增，转速 15~100% 不得递减（LACT 硬性限制）。保存后 lactd 约 5 秒内自动应用，无需重启。</p>
     <div id="lact-rows"></div>
+    <div class="lrow" style="margin-top:14px;padding-top:12px;border-top:1px solid var(--border)">
+      <span class="pt" style="width:auto;flex:1">零转速停转（固件功能）</span>
+      <input type="checkbox" id="lact-zero-rpm" style="width:auto;margin:0" onchange="lactZeroRpmChanged()">
+    </div>
+    <div class="lrow" style="margin-top:2px">
+      <span class="pt" style="width:auto;flex:1">低于此温度停转</span>
+      <input type="number" id="lact-zero-th" min="25" max="100" step="1" value="50" style="width:72px">
+      <span>°C</span>
+    </div>
     <div class="err" id="lact-msg"></div>
     <div style="display:flex;gap:8px">
       <button onclick="lactSave()" id="lact-save-btn" style="flex:1">保存并应用</button>
@@ -315,6 +325,9 @@ function renderSystem(d){
     const thrMap = {No:"未降频", Power:"功率限制（按设计）"};
     const thrColor = thr==null ? "" : thr==="No" ? "var(--green)" : thr==="Power" ? "var(--amber)" : "var(--red)";
     const thrHtml = thr==null ? "—" : `<b style="color:${thrColor}">${esc(thrMap[thr]||thr)}</b>`;
+    const zr = l.zero_rpm;
+    const zeroRpmHtml = zr==null ? "" :
+      `<div class="row"><span>零转速停转</span><b style="color:${zr.enabled?"var(--amber)":"var(--green)"}">${zr.enabled?"已开启（低温停转）":"已关闭"}</b></div>`;
     return `<div class="card">
       <div class="title"><span>LACT<span class="gpu-tag">AMD 调校</span></span>${badge}</div>
       <div class="desc">风扇转速 / 控制模式 / 核心频率</div>
@@ -325,6 +338,7 @@ function renderSystem(d){
       <div class="row"><span>GPU 核心频率</span><b>${l.gpu_clock_mhz!=null?l.gpu_clock_mhz.toFixed(0)+" MHz":"—"}</b></div>
       <div class="row"><span>VRAM 频率</span><b>${l.vram_clock_mhz!=null?l.vram_clock_mhz.toFixed(0)+" MHz":"—"}</b></div>
       <div class="row"><span>降频状态</span>${thrHtml}</div>
+      ${zeroRpmHtml}
       ${on?`<div class="btns"><button onclick="lactOpenEditor()">编辑曲线</button></div>`:""}
     </div>`;
   };
@@ -355,6 +369,7 @@ function renderSystem(d){
 }
 
 let lactPoints = null;
+let lactZeroRpm = false;
 function lactOpenEditor(){
   $("lact-edit").classList.remove("hidden");
   $("lact-msg").style.color=""; $("lact-msg").textContent="读取当前曲线…";
@@ -362,15 +377,23 @@ function lactOpenEditor(){
   lactPoints = null; lactRenderRows();
   api("/api/lact/curve").then(j=>{
     lactPoints = j.curve.map(p=>[p[0],p[1]]);
+    lactZeroRpm = !!j.zero_rpm;
+    $("lact-zero-rpm").checked = lactZeroRpm;
+    $("lact-zero-th").value = j.zero_rpm_threshold!=null ? j.zero_rpm_threshold : 50;
+    lactZeroRpmChanged();
     $("lact-msg").textContent=""; $("lact-save-btn").disabled=false; lactRenderRows();
   }).catch(e=>{ $("lact-msg").textContent="读取失败："+e.message; });
+}
+function lactZeroRpmChanged(){
+  // 关闭零转速时阈值无意义，置灰
+  $("lact-zero-th").disabled = !$("lact-zero-rpm").checked;
 }
 function lactRenderRows(){
   const rows=[];
   for(let i=0;i<5;i++){
     const p = lactPoints ? lactPoints[i] : [30+10*i, i>=2?100:20];
     const dis = lactPoints?"":"disabled";
-    rows.push(`<div class="lrow"><span class="pt">点${i+1}</span><input type="number" min="25" max="100" step="1" value="${p[0]}" ${dis} onchange="lactPoints[${i}][0]=+this.value"><span>°C 结温 →</span><input type="number" min="15" max="100" step="1" value="${p[1]}" ${dis} onchange="lactPoints[${i}][1]=+this.value"><span>% 风扇</span></div>`);
+    rows.push(`<div class="lrow"><span class="pt">点${i+1}</span><input type="number" min="25" max="100" step="1" value="${p[0]}" ${dis} onchange="lactPoints[${i}][0]=+this.value"><span class="nowrap">°C 结温 →</span><input type="number" min="15" max="100" step="1" value="${p[1]}" ${dis} onchange="lactPoints[${i}][1]=+this.value"><span class="nowrap">% 风扇</span></div>`);
   }
   $("lact-rows").innerHTML = rows.join("");
 }
@@ -378,8 +401,13 @@ function lactCloseEditor(){ $("lact-edit").classList.add("hidden"); }
 async function lactSave(){
   if(!lactPoints) return;
   $("lact-save-btn").disabled=true; $("lact-msg").style.color=""; $("lact-msg").textContent="";
+  const payload = {
+    curve: lactPoints,
+    zero_rpm: $("lact-zero-rpm").checked,
+    zero_rpm_threshold: +$("lact-zero-th").value
+  };
   try{
-    await api("/api/lact/curve",{method:"POST",body:JSON.stringify({curve:lactPoints})});
+    await api("/api/lact/curve",{method:"POST",body:JSON.stringify(payload)});
     $("lact-msg").style.color="var(--green)";
     $("lact-msg").textContent="✓ 已保存，lactd 将在约 5 秒内自动应用";
     setTimeout(()=>{ lactCloseEditor(); $("lact-msg").style.color=""; }, 1500);

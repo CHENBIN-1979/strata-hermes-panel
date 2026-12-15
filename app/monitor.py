@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import asyncio
+import glob
 import json
 import os
 import re
@@ -147,7 +148,26 @@ def _lact() -> dict | None:
         "gpu_clock_mhz": _num(rx(r"GPU Clockspeed:\s*(\d+)")),
         "vram_clock_mhz": _num(rx(r"VRAM Clockspeed:\s*(\d+)")),
         "throttling": rx(r"Throttling:\s*(\w+)"),
+        "zero_rpm": _amdgpu_zero_rpm(),
     }
+
+
+def _amdgpu_zero_rpm() -> dict | None:
+    """读 amdgpu 驱动的零转速停转设置（PMFW 固件功能，可读无需 root）。
+
+    该功能开启时低于阈值直接停转，风扇曲线不参与运算——是"低温时风扇不转"的
+    常见根因。sysfs 路径随枚举顺序变化，故用 glob 定位。
+    """
+    for path in glob.glob("/sys/class/drm/card*/device/gpu_od/fan_ctrl/fan_zero_rpm_enable"):
+        try:
+            lines = Path(path).read_text().splitlines()
+        except OSError:
+            continue
+        # 形如 "FAN_ZERO_RPM_ENABLE:\n1\nOD_RANGE:\nZERO_RPM_ENABLE: 0 1"
+        val = next((ln.strip() for ln in lines[1:] if ln.strip().isdigit()), None)
+        if val is not None:
+            return {"enabled": val == "1"}
+    return None
 
 
 def _block_model(disk: str) -> str | None:

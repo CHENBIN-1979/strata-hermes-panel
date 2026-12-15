@@ -23,7 +23,7 @@ import lact_curve
 import monitor
 import services
 
-VERSION = "1.0.7"
+VERSION = "1.0.8"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 TOKEN = os.environ.get("PANEL_TOKEN", "")
@@ -95,7 +95,12 @@ async def lact_curve_set(request: Request):
     except Exception:
         raise HTTPException(status_code=400, detail="请求体必须是 JSON")
     try:
-        result = await asyncio.to_thread(lact_curve.save_curve, body.get("curve"))
+        result = await asyncio.to_thread(
+            lact_curve.save_curve,
+            body.get("curve"),
+            body.get("zero_rpm"),
+            body.get("zero_rpm_threshold"),
+        )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except subprocess.CalledProcessError as e:
