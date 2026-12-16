@@ -6,12 +6,13 @@
 
 ## 功能
 
-**服务控制**（三张卡片，独立操作）
+**服务控制**（注册表卡片 + 自动发现卡片，独立操作）
 | 服务 | systemd 单元 | 级别 | 说明 |
 |---|---|---|---|
 | Strata 推理引擎 | `strata.service` | 系统级 | 通过 `sudo -n systemctl` 控制（需 NOPASSWD sudoers） |
 | Hermes Gateway | `hermes-gateway.service` | 用户级 | Hermes Agent 消息平台网关 |
-| Hermes Studio | `hermes-dashboard.service` | 用户级 | Hermes Web UI（端口 8648） |
+| Hermes WebUI | `hermes-webui.service` | 用户级 | 对话用 Web UI（端口 8787） |
+| llama-server 等 | 自动发现 | 两级 | 匹配 `PANEL_AUTO_PATTERN` 的单元自动生成卡片 |
 
 - 每张卡显示：运行状态、PID、运行时长、内存占用、端口健康探测、累计重启次数
 - 启动/停止/重启为异步任务，界面显示"执行中"过渡态与耗时（Strata 冷启动约 90 秒、优雅停止最长 120 秒，不会卡住界面）
@@ -23,6 +24,8 @@
 - 内存：总量/已用/可用、Swap
 - 硬盘：各挂载点容量/已用/剩余/百分比
 - 显卡：NVIDIA 走 `nvidia-smi`、AMD 走 `rocm-smi --json`（利用率、显存、温度、功耗）；工具缺失时自动降级
+- LACT：AMD 风扇曲线/零转速停转状态与面板内编辑（经 lactd）
+- UPS：状态、电量、电压、负载、后备时间（经 NUT `upsc`）
 - 系统：发行版、内核、主机名、架构、运行时长
 
 ## 安装
@@ -61,9 +64,11 @@ bash uninstall.sh                        # 卸载（保留配置）
 bash uninstall.sh --purge --yes          # 彻底卸载
 ```
 
-## 自定义服务
+## 自定义服务与自动发现（v1.1.0）
 
-编辑 `~/.hermes-panel/services.json` 可增删被管理的服务，然后 `systemctl --user restart hermes-panel`：
+**自动发现**：匹配 `~/.hermes-panel/.env` 中 `PANEL_AUTO_PATTERN`（默认 `'^(hermes|strata|llama)'`）的 systemd 单元（user + system 两级）自动生成卡片，名称取自单元 `Description=`，带「自动」角标；单元创建/删除后 ≤8 秒卡片自动增删，无需改配置或重启。`PANEL_AUTO_EXCLUDE`（逗号分隔）排除不想要的 id，`@` 模板与 `app-*` 单元不参与。
+
+**注册表覆盖**：编辑 `~/.hermes-panel/services.json` 添加同 `id` 条目可覆盖自动卡（自定义名称/描述、增加端口探测），文件按 mtime 热加载，**改后免重启**；单元文件被删除的条目自动隐藏（装回自动恢复）：
 
 ```json
 {

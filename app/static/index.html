@@ -226,7 +226,7 @@ function renderServices(list){
       : "—";
     const pulse=(st==="starting"||st==="working"||st==="stopping")?" pulse":"";
     return `<div class="card">
-      <div class="title"><span>${esc(s.name)}</span>
+      <div class="title"><span>${esc(s.name)}${s.auto?` <span class="gpu-tag">自动</span>`:""}</span>
         <span class="badge ${st}${pulse}">${STATE_TEXT[st]||st}</span></div>
       <div class="desc">${esc(s.description)}</div>
       <div class="kv">
@@ -250,8 +250,8 @@ function renderServices(list){
 
 async function act(sid, action){
   let msg=`确定要${ACT_TEXT[action]}该服务吗？`;
-  if(sid==="hermes-dashboard")
-    msg+="\n\n注意：重启/停止 Hermes Studio 会断开当前聊天页面（历史记录不会丢失）。";
+  if(sid==="hermes-webui")
+    msg+="\n\n注意：重启/停止 Hermes WebUI 会断开当前聊天页面（历史记录不会丢失）。";
   if(sid==="strata"&&action!=="start")
     msg+="\n\n注意：Strata 停止最长需要 120 秒优雅退出；再次启动约需 90 秒。";
   if(!confirm(msg)) return;

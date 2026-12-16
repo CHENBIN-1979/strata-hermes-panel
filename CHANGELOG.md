@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.1.0 (2026-12-16)
+
+### Added
+- 服务卡片自动发现：匹配 `PANEL_AUTO_PATTERN`（默认 `^(hermes|strata|llama)`）的 systemd 单元（user + system 两级）自动生成卡片，名称取自单元 `Description=`；单元创建/删除后 ≤8 秒卡片自动增删，无需改配置或重启面板；`PANEL_AUTO_EXCLUDE` 排除表（面板自身默认排除），`@` 模板与 `app-*` 单元不参与
+- `services.json` 按 mtime 热加载：修改注册表免重启生效；同 id 手写条目优先覆盖自动卡（用于自定义描述与端口健康探测）
+- 死卡自动隐藏：单元文件被删除（`LoadState=not-found`）的注册条目不再显示，单元装回自动恢复；有进行中操作时不隐藏
+- 自动发现卡片带「自动」角标
+
+### Changed
+- 默认注册表移除 Hermes Studio（`hermes-dashboard`，Ekko Studio 的 dashboard，已退役），新增 Hermes WebUI（`hermes-webui`，:8787）
+- "停止会断开当前聊天页面"确认提示改绑到实际承载聊天的 `hermes-webui` 卡片
+
 ## v1.0.8 (2026-12-15)
 
 ### Added

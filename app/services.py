@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
@@ -36,44 +37,148 @@ DEFAULT_SERVICES = [
         "health_url": None,
     },
     {
-        "id": "hermes-dashboard",
-        "name": "Hermes Studio",
-        "description": "Hermes Web UI 仪表盘 · 端口 8648",
+        "id": "hermes-webui",
+        "name": "Hermes WebUI",
+        "description": "当前对话使用的 Web UI（nesquena/hermes-webui）· 端口 8787",
         "scope": "user",
-        "unit": "hermes-dashboard.service",
-        "health_url": "http://127.0.0.1:8648/health",
+        "unit": "hermes-webui.service",
+        "health_url": "http://127.0.0.1:8787/health",
     },
 ]
 
-ACTION_TIMEOUT = {"start": 320, "stop": 200, "restart": 400}
+ACTION_TIMEOUT = {"start": 320, "stop": 200, "restart": 400,
+                  "enable": 60, "disable": 60,
+                  "restart_on": 60, "restart_off": 60}
 SHOW_PROPS = [
     "LoadState", "ActiveState", "SubState", "MainPID",
     "ExecMainStartTimestamp", "ExecMainStartTimestampUSec",
     "MemoryCurrent", "TasksCurrent", "NRestarts",
+    "UnitFileState", "Restart",
 ]
 PROBE_TTL = 2.0
 _UINT64_MAX = 2**64 - 1
+
+# 自动重启开关：以 drop-in 覆盖单元自身的 Restart=（daemon-reload 后即对
+# 运行中的单元生效，且跨重启保留）。
+DROPIN_NAME = "panel-autorestart.conf"
+AUTORESTART_ON = ("[Service]\n# hermes-panel 自动重启开关：开\n"
+                  "Restart=always\nRestartSec=5\n")
+AUTORESTART_OFF = ("[Service]\n# hermes-panel 自动重启开关：关\n"
+                   "Restart=no\n")
 
 
 class BusyError(RuntimeError):
     """同一服务已有操作在进行。"""
 
 
+# 自动发现：匹配 PANEL_AUTO_PATTERN 的 systemd 单元自动生成卡片（user+system
+# 两级都扫）；services.json 里同 id 的条目优先（保留手写描述与端口探测）。
+# 排除表 PANEL_AUTO_EXCLUDE 为逗号分隔的 id（面板自身必须排除）。
+AUTO_PATTERN = re.compile(
+    os.environ.get("PANEL_AUTO_PATTERN", r"^(hermes|strata|llama)"))
+AUTO_EXCLUDE = {x.strip() for x in
+                os.environ.get("PANEL_AUTO_EXCLUDE", "hermes-panel").split(",")
+                if x.strip()}
+DISCOVER_TTL = 5.0
+
+_registry_cache: dict = {"mtime": None, "services": None}
+
+
 def load_services() -> list[dict]:
-    if CONFIG_PATH.exists():
+    """按 mtime 缓存读取注册表；services.json 改后无需重启进程。"""
+    try:
+        mtime = CONFIG_PATH.stat().st_mtime
+    except OSError:
+        mtime = None
+    c = _registry_cache
+    if c["services"] is not None and c["mtime"] == mtime:
+        return c["services"]
+    loaded = None
+    if mtime is not None:
         try:
             data = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(data, list) and data:
-                return data
+                loaded = data
         except (json.JSONDecodeError, OSError):
             pass
-    return DEFAULT_SERVICES
+    if loaded is None:
+        loaded = DEFAULT_SERVICES
+    c["mtime"], c["services"] = mtime, loaded
+    return loaded
 
 
-SERVICES = load_services()
-BY_ID = {s["id"]: s for s in SERVICES}
+_discover_cache: dict = {"ts": 0.0, "units": []}
+
+
+def _match_auto(unit: str) -> bool:
+    if "@" in unit or unit.startswith("app-"):
+        return False
+    sid = unit[: -len(".service")]
+    return bool(AUTO_PATTERN.match(sid)) and sid not in AUTO_EXCLUDE
+
+
+async def _run_text(cmd: list[str]) -> str:
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *cmd, stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL)
+        out, _ = await asyncio.wait_for(proc.communicate(), 10)
+        return out.decode(errors="replace")
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+async def _list_unit_files(scope: str) -> list[str]:
+    base = ["systemctl", "--user"] if scope == "user" else ["systemctl"]
+    out = await _run_text(base + ["list-unit-files", "--type=service",
+                                  "--no-pager"])
+    units = []
+    for line in out.splitlines():
+        parts = line.split()
+        if parts and parts[0].endswith(".service") and _match_auto(parts[0]):
+            units.append(parts[0])
+    return units
+
+
+async def discover() -> list[dict]:
+    """枚举匹配模式的单元（Description 作卡片名），结果缓存 DISCOVER_TTL 秒。"""
+    now = time.time()
+    if now - _discover_cache["ts"] < DISCOVER_TTL:
+        return _discover_cache["units"]
+    scoped: list[tuple[str, str]] = []
+    for scope in ("user", "system"):
+        scoped += [(scope, u) for u in await _list_unit_files(scope)]
+    descs = await asyncio.gather(*(
+        _run_text((["systemctl", "--user"] if scope == "user" else ["systemctl"])
+                  + ["show", unit, "-p", "Description", "--no-pager",
+                     "--value"])
+        for scope, unit in scoped))
+    auto = []
+    for (scope, unit), desc in zip(scoped, descs):
+        sid = unit[: -len(".service")]
+        auto.append({
+            "id": sid,
+            "name": desc.strip() or sid,
+            "description": f"自动发现 · systemd {scope} 级单元",
+            "scope": scope,
+            "unit": unit,
+            "health_url": None,
+            "auto": True,
+        })
+    _discover_cache["ts"], _discover_cache["units"] = now, auto
+    return auto
+
+
+async def get_services() -> list[dict]:
+    """注册表（手写条目优先）+ 自动发现的并集。"""
+    registry = load_services()
+    reg_ids = {s["id"] for s in registry}
+    auto = [a for a in await discover() if a["id"] not in reg_ids]
+    return registry + auto
+
+
 JOBS: dict[str, dict] = {}
-LOCKS: dict[str, asyncio.Lock] = {s["id"]: asyncio.Lock() for s in SERVICES}
+LOCKS: dict[str, asyncio.Lock] = {}
 _probe_cache: dict[str, tuple[float, dict]] = {}
 
 
@@ -176,15 +281,20 @@ def _display_state(info: dict, probe: dict, job: dict | None) -> str:
 
 
 async def snapshot() -> list[dict]:
+    current = await get_services()
+
     async def one(s: dict) -> dict:
         info, probe = await asyncio.gather(_show(s), _probe(s))
         job = JOBS.get(s["id"])
+        ufs = info.get("UnitFileState") or ""
+        restart = info.get("Restart") or ""
         return {
             "id": s["id"],
             "name": s.get("name", s["id"]),
             "description": s.get("description", ""),
             "scope": s.get("scope", "system"),
             "unit": s["unit"],
+            "auto": bool(s.get("auto")),
             "health_url": s.get("health_url"),
             "load_state": info.get("LoadState"),
             "active_state": info.get("ActiveState"),
@@ -194,20 +304,65 @@ async def snapshot() -> list[dict]:
             "memory_bytes": _int_or_none(info.get("MemoryCurrent")),
             "tasks": _int_or_none(info.get("TasksCurrent")),
             "n_restarts": _int_or_none(info.get("NRestarts")),
+            "unit_file_state": ufs or None,
+            "enabled": ufs.startswith("enabled") or ufs == "static",
+            "restart_policy": restart or None,
+            "auto_restart": bool(restart) and restart != "no",
             "health": probe,
             "display_state": _display_state(info, probe, job),
             "job": job,
             "show_error": info.get("error"),
         }
 
-    return list(await asyncio.gather(*(one(s) for s in SERVICES)))
+    entries = list(await asyncio.gather(*(one(s) for s in current)))
+    # 单元文件已被删除（LoadState=not-found）的注册条目自动隐藏；
+    # 单元装回来后卡片自动恢复。进行中的操作不隐藏，避免任务消失。
+    return [e for e in entries
+            if not (e["display_state"] == "notfound"
+                    and not (e["job"] and e["job"]["state"] == "running"))]
+
+
+def _dropin_path(s: dict) -> Path:
+    if s.get("scope") == "user":
+        return Path.home() / ".config" / "systemd" / "user" / \
+            f'{s["unit"]}.d' / DROPIN_NAME
+    return Path("/etc/systemd/system") / f'{s["unit"]}.d' / DROPIN_NAME
+
+
+def _action_steps(s: dict, action: str) -> tuple[list, str]:
+    """返回 ([(cmd, stdin_text|None), ...], 人类可读描述)。"""
+    unit = s["unit"]
+    sudo = s.get("scope") != "user"
+    if action in ("start", "stop", "restart"):
+        cmd = (["sudo", "-n"] if sudo else []) + _base_cmd(s) + [action, unit]
+        return [(cmd, None)], " ".join(cmd)
+    if action in ("enable", "disable"):
+        cmd = (["sudo", "-n", "systemctl"] if sudo
+               else ["systemctl", "--user"]) + [action, unit]
+        return [(cmd, None)], " ".join(cmd)
+    if action in ("restart_on", "restart_off"):
+        content = AUTORESTART_ON if action == "restart_on" else AUTORESTART_OFF
+        path = _dropin_path(s)
+        if sudo:
+            steps = [(["sudo", "-n", "install", "-d", str(path.parent)], None),
+                     (["sudo", "-n", "tee", str(path)], content),
+                     (["sudo", "-n", "systemctl", "daemon-reload"], None)]
+        else:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            steps = [(["tee", str(path)], content),
+                     (["systemctl", "--user", "daemon-reload"], None)]
+        label = "开" if action == "restart_on" else "关"
+        return steps, f"写入 {path}（自动重启：{label}）+ daemon-reload"
+    raise ValueError(f"未知操作: {action}")
 
 
 async def request_action(sid: str, action: str) -> dict:
-    s = BY_ID.get(sid)
+    s = next((x for x in await get_services() if x["id"] == sid), None)
     if s is None:
         raise KeyError(sid)
-    lock = LOCKS[sid]
+    if action not in ACTION_TIMEOUT:
+        raise ValueError(f"不支持的操作: {action}")
+    lock = LOCKS.setdefault(sid, asyncio.Lock())
     if lock.locked():
         raise BusyError(f"{s.get('name', sid)} 已有操作正在进行，请等待完成")
     # 同步持锁（不能等 create_task 调度后才加锁，否则并发请求会漏过检查）
@@ -227,32 +382,39 @@ async def request_action(sid: str, action: str) -> dict:
 
 async def _run_job(sid: str, s: dict, action: str, job: dict,
                    lock: asyncio.Lock) -> None:
-    if s.get("scope") == "user":
-        cmd = ["systemctl", "--user", action, s["unit"]]
-    else:
-        cmd = ["sudo", "-n", "systemctl", action, s["unit"]]
-    job["cmd"] = " ".join(cmd)
-    proc = None
     try:
-        proc = await asyncio.create_subprocess_exec(
-            *cmd, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
-        out, err = await asyncio.wait_for(proc.communicate(), ACTION_TIMEOUT[action])
-        job["returncode"] = proc.returncode
-        if proc.returncode == 0:
+        steps, desc = _action_steps(s, action)
+        job["cmd"] = desc
+        rc, err_msg = 0, ""
+        for cmd, stdin_text in steps:
+            proc = await asyncio.create_subprocess_exec(
+                *cmd,
+                stdin=asyncio.subprocess.PIPE if stdin_text is not None
+                else asyncio.subprocess.DEVNULL,
+                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+            try:
+                out, err = await asyncio.wait_for(
+                    proc.communicate(
+                        stdin_text.encode() if stdin_text is not None else None),
+                    ACTION_TIMEOUT[action])
+            except asyncio.TimeoutError:
+                try:
+                    proc.kill()
+                except ProcessLookupError:
+                    pass
+                job["state"] = "error"
+                job["error"] = (f"操作超时（>{ACTION_TIMEOUT[action]} 秒），"
+                                f"已中止：{' '.join(cmd)}")
+                return
+            if proc.returncode != 0:
+                rc = proc.returncode
+                err_msg = (err or out).decode(errors="replace").strip()
+                break
+        if rc == 0:
             job["state"] = "done"
         else:
             job["state"] = "error"
-            msg = (err or out).decode(errors="replace").strip()
-            job["error"] = msg[-500:] or f"systemctl 退出码 {proc.returncode}"
-    except asyncio.TimeoutError:
-        if proc is not None:
-            try:
-                proc.kill()
-            except ProcessLookupError:
-                pass
-        job["state"] = "error"
-        job["error"] = (f"操作超时（>{ACTION_TIMEOUT[action]} 秒），已中止 systemctl；"
-                        "服务可能仍在过渡中，请观察状态")
+            job["error"] = err_msg[-500:] or f"命令退出码 {rc}"
     except Exception as e:  # noqa: BLE001
         job["state"] = "error"
         job["error"] = str(e)

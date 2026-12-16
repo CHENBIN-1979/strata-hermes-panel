@@ -23,7 +23,7 @@ import lact_curve
 import monitor
 import services
 
-VERSION = "1.0.8"
+VERSION = "1.1.0"
 BASE_DIR = Path(__file__).resolve().parent
 STATIC_DIR = BASE_DIR / "static"
 TOKEN = os.environ.get("PANEL_TOKEN", "")
