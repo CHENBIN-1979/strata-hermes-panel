@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.2.0 (2026-12-20)
+
+### Added
+- 硬盘卡片新增「温度」「寿命」行：温度每 tick 读 hwmon Composite 传感器（无特权，NVMe 与 SATA/drivetemp 均支持），寿命每 60 秒经 `sudo -n nvme smart-log` 读 SMART（磨损百分比、备用空间、通电时长）；温度 >45°C 琥珀、>55°C 红，磨损 ≥50% 黄、≥80% 红；SMART 不可用时优雅降级为不显示
+- API `disks[]` 新增 `phys` 字段（`{name, model, temp_c, smart}` 列表，穿透 LVM/分区），替代原 `models` 字符串列表
+
 ## v1.1.0 (2026-12-16)
 
 ### Added

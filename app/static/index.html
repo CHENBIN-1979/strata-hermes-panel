@@ -358,14 +358,32 @@ function renderSystem(d){
     </div>`;
   }).join("") : `<div class="card"><div class="desc">未检测到 GPU 工具（nvidia-smi / rocm-smi）</div></div>`) + lactHtml(d.lact);
 
-  $("disk-cards").innerHTML = d.disks.map(x=>`<div class="card">
+  $("disk-cards").innerHTML = d.disks.map(x=>{
+    const phys = x.phys || [];
+    const models = phys.map(p=>p.model).filter(Boolean);
+    const tempTxt = phys.filter(p=>p.temp_c!=null).map(p=>`${p.model||p.name} ${p.temp_c.toFixed(1)} °C`).join(" · ");
+    const tempHot = phys.some(p=>p.temp_c!=null&&p.temp_c>55);
+    const tempWarm = !tempHot && phys.some(p=>p.temp_c!=null&&p.temp_c>45);
+    const lifeTxt = phys.filter(p=>p.smart).map(p=>{
+      const s=p.smart, parts=[];
+      if(s.used_pct!=null) parts.push(`磨损 ${s.used_pct.toFixed(0)}%`);
+      if(s.spare_pct!=null) parts.push(`备用空间 ${s.spare_pct.toFixed(0)}%`);
+      if(s.power_on_hours!=null) parts.push(`通电 ${s.power_on_hours.toFixed(0)} h`);
+      return phys.length>1 ? `${p.model||p.name} ${parts.join(" ")}` : parts.join(" · ");
+    }).join(" ｜ ");
+    const usedMax = Math.max(0,...phys.map(p=>p.smart&&p.smart.used_pct!=null?p.smart.used_pct:0));
+    const lifeColor = usedMax>=80?"var(--red)":usedMax>=50?"var(--amber)":"";
+    return `<div class="card">
       <div class="title"><span>${esc(x.mount==="/"?"/（根目录）":x.mount)}<span class="gpu-tag">${esc(x.fstype)}</span></span></div>
-      <div class="desc">${x.models && x.models.length ? esc(x.models.join("、"))+" · " : ""}${esc(x.device)}</div>
+      <div class="desc">${models.length ? esc(models.join("、"))+" · " : ""}${esc(x.device)}</div>
       <div class="big">${x.percent.toFixed(0)}<small>% 使用率</small></div>
       <div class="bar"><i class="${barClass(x.percent)}" style="width:${Math.min(100,x.percent)}%"></i></div>
       <div class="row"><span>已用</span><b>${fmtBytes(x.used)} / ${fmtBytes(x.total)}</b></div>
       <div class="row"><span>剩余</span><b>${fmtBytes(x.free)}</b></div>
-    </div>`).join("");
+      ${tempTxt?`<div class="row"><span>温度</span><b${tempHot?' style="color:var(--red)"':tempWarm?' style="color:var(--amber)"':''}>${esc(tempTxt)}</b></div>`:""}
+      ${lifeTxt?`<div class="row"><span>寿命</span><b${lifeColor?` style="color:${lifeColor}"`:""}>${esc(lifeTxt)}</b></div>`:""}
+    </div>`;
+  }).join("");
 }
 
 let lactPoints = null;

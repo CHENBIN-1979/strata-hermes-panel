@@ -181,6 +181,79 @@ def _block_model(disk: str) -> str | None:
     return None
 
 
+def _hwmon_disk_temps() -> dict[str, float]:
+    """NVMe/SATA 盘温度：{整盘名: Composite °C}。读 hwmon temp1_input，无特权。
+
+    hwmon 的 name 为 nvme（NVMe）或 drivetemp（SATA SMART 温度）；
+    device 符号链接指向控制器（.../nvme/nvme1），需经 /sys/block/<ctrl>n* 映射到命名空间盘。
+    """
+    temps: dict[str, float] = {}
+    for h in glob.glob("/sys/class/hwmon/hwmon*"):
+        try:
+            hname = Path(f"{h}/name").read_text().strip()
+        except OSError:
+            continue
+        if hname not in ("nvme", "drivetemp"):
+            continue
+        wholes: list[str] = []
+        dev = os.path.realpath(f"{h}/device")
+        for comp in reversed(Path(dev).parts):
+            if Path(f"/sys/block/{comp}").is_dir():
+                wholes.append(comp)
+            elif re.fullmatch(r"nvme\d+", comp):
+                wholes.extend(os.path.basename(p)
+                              for p in glob.glob(f"/sys/block/{comp}n[0-9]*"))
+            if wholes:
+                break
+        try:
+            t = _num(Path(f"{h}/temp1_input").read_text())
+        except OSError:
+            continue
+        if t is None:
+            continue
+        t = t / 1000.0   # hwmon 单位是毫摄氏度
+        for w in wholes:
+            temps[w] = t
+    return temps
+
+
+_SMART: dict = {"ts": 0.0, "data": {}}
+_SMART_TTL = 60.0
+
+
+def _disk_smart() -> dict[str, dict]:
+    """NVMe SMART 寿命数据：{整盘名: {...}}。需 sudo -n nvme-cli，缓存 60s，失败返回空。"""
+    now = time.time()
+    if now - _SMART["ts"] < _SMART_TTL:
+        return _SMART["data"]
+    out: dict[str, dict] = {}
+    if shutil.which("nvme"):
+        for ctrl_dev in sorted(glob.glob("/dev/nvme[0-9]*")):
+            if not re.fullmatch(r"/dev/nvme\d+", ctrl_dev):
+                continue
+            raw = _run(["sudo", "-n", "nvme", "smart-log", ctrl_dev,
+                        "-o", "json"], timeout=5.0)
+            if not raw:
+                continue
+            try:
+                j = json.loads(raw)
+            except json.JSONDecodeError:
+                continue
+            info = {
+                # nvme-cli JSON 键与文本输出不同：percent_used / avail_spare
+                "used_pct": _num(j.get("percent_used", j.get("percentage_used"))),
+                "spare_pct": _num(j.get("avail_spare", j.get("available_spare"))),
+                "power_on_hours": _num(j.get("power_on_hours")),
+                "media_errors": _num(j.get("media_errors")),
+            }
+            cname = os.path.basename(ctrl_dev)
+            for ns in sorted(glob.glob(f"/sys/block/{cname}n[0-9]*")):
+                out[os.path.basename(ns)] = info
+    _SMART["ts"] = now
+    _SMART["data"] = out
+    return out
+
+
 def _resolve_whole(name: str) -> str | None:
     """把分区/LVM/loop 名解析到 /sys/block 下的整盘名。"""
     if Path(f"/sys/block/{name}").is_dir():
@@ -198,10 +271,12 @@ def _resolve_whole(name: str) -> str | None:
     return None
 
 
-def _disk_models(device: str) -> list[str]:
-    """挂载点设备 -> 底层物理盘型号列表（穿透 LVM/分区/加密层）。"""
+def _disk_models(device: str) -> list[dict]:
+    """挂载点设备 -> 底层物理盘列表（穿透 LVM/分区/加密层），含温度与 SMART 寿命。"""
+    temps = _hwmon_disk_temps()
+    smart = _disk_smart()
     start = os.path.basename(os.path.realpath(device))
-    models: list[str] = []
+    out: list[dict] = []
     seen: set[str] = set()
     stack = [start]
     while stack:
@@ -219,9 +294,11 @@ def _disk_models(device: str) -> list[str]:
         whole = _resolve_whole(name)
         if whole:
             m = _block_model(whole)
-            if m and m not in models:
-                models.append(m)
-    return models
+            if m and any(d["model"] == m for d in out):
+                continue
+            out.append({"name": whole, "model": m,
+                        "temp_c": temps.get(whole), "smart": smart.get(whole)})
+    return out
 
 
 UPS_NAME = os.environ.get("PANEL_UPS", "ftups@localhost")
@@ -270,7 +347,7 @@ def _disks() -> list[dict]:
             continue
         out.append({
             "mount": p.mountpoint, "device": p.device, "fstype": p.fstype,
-            "models": _disk_models(p.device),
+            "phys": _disk_models(p.device),
             "total": u.total, "used": u.used, "free": u.free, "percent": u.percent,
         })
     return out
